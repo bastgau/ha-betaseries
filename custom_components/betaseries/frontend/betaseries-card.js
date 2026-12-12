@@ -1,3 +1,23 @@
+// The Lovelace card of the BetaSeries integration: a fork of the Upcoming Media Card
+// (https://github.com/custom-cards/upcoming-media-card), see docs/card.md.
+//
+// custom_components/betaseries/card.py serves this file and adds it to every dashboard, so it needs
+// no dashboard resource. Its elements are named betaseries-card / betaseries-card-editor rather
+// than the upstream card's, so both cards can be installed side by side:
+//
+//   type: custom:betaseries-card
+//
+// Kept out of Prettier (.prettierignore) so it stays line-comparable with the upstream card.
+
+// The text a line's HTML reads as (entities decoded, tags dropped, no-break
+// spaces as spaces), for the full-text tooltip of a cut line. DOMParser builds
+// an inert document: unlike innerHTML on a detached element, nothing in it
+// loads or runs.
+function umcPlainText(html) {
+  const doc = new window.DOMParser().parseFromString(String(html || ''), 'text/html');
+  return (doc.body.textContent || '').replace(/ /g, ' ').trim();
+}
+
 // ── Visual Editor ──────────────────────────────────────────────────
 const UMC_EDITOR_SCHEMA = [
   {
@@ -22,7 +42,7 @@ const UMC_EDITOR_SCHEMA = [
     schema: [
       {
         name: "max",
-        selector: { number: { min: 1, max: 50, mode: "box" } }
+        selector: { number: { min: 1, max: 300, mode: "box" } }
       },
       {
         name: "clock",
@@ -54,7 +74,7 @@ const UMC_EDITOR_SCHEMA = [
   },
   {
     name: "collapse",
-    selector: { number: { min: 1, max: 50, mode: "box" } }
+    selector: { number: { min: 1, max: 300, mode: "box" } }
   },
   {
     // The options this fork adds, kept together and folded away so the editor
@@ -500,8 +520,8 @@ class UpcomingMediaCardEditor extends HTMLElement {
     if (this._hass) this._form.hass = this._hass;
   }
 }
-if (!customElements.get("upcoming-media-card-editor")) {
-  customElements.define("upcoming-media-card-editor", UpcomingMediaCardEditor);
+if (!customElements.get("betaseries-card-editor")) {
+  customElements.define("betaseries-card-editor", UpcomingMediaCardEditor);
 }
 
 // ── Card ───────────────────────────────────────────────────────────
@@ -1079,7 +1099,7 @@ class UpcomingMediaCard extends HTMLElement {
       this._catalogStatus = null;
     } catch (err) {
       if (seq !== this._catalogSeq) return;
-      console.error('upcoming-media-card: search_shows failed', err);
+      console.error('betaseries-card: search_shows failed', err);
       this._catalogResults = null;
       this._catalogStatus = 'error';
     }
@@ -2030,6 +2050,9 @@ class UpcomingMediaCard extends HTMLElement {
         $empty: ''
       };
 
+      // Full text of each non-empty line, by index: { text, cut }.
+      const lineFull = [];
+
       // Replace keywords in lines
       for (let i = 0; i < line.length; i++) {
         line[i] = line[i].replace(" - ", "-");
@@ -2061,13 +2084,17 @@ class UpcomingMediaCard extends HTMLElement {
             i == 0 ? `x="12" y="${y}" dy="1.3em" ` : `x="12" dy="${lineDy}" `;
 
         // Build lines HTML or empty line
-        line[i] = line[i].match("empty")
-          ? `<tspan class="${service}_line${i}_${view}" style="fill:transparent;text-shadow:0 0 transparent;" ${svgshift}>.</tspan>`
-          : `<tspan class="${service}_line${i}_${view}" ${svgshift}>${truncate(
-            text,
-            char[i],
-            i === 0
-          ).replace(/,\s[^,]*\.\.\.$/g, '').replace(/★(?=\s*\d)/g, `<tspan fill="${adjustedStar}">★</tspan>`)}</tspan>`;
+        if (line[i].match("empty")) {
+          line[i] = `<tspan class="${service}_line${i}_${view}" style="fill:transparent;text-shadow:0 0 transparent;" ${svgshift}>.</tspan>`;
+        } else {
+          const shown = truncate(text, char[i], i === 0).replace(/,\s[^,]*\.\.\.$/g, '');
+          // Full text of the line for its tooltip (see lineTextAt), and
+          // whether truncate() cut it. A line it kept whole can still be
+          // clipped by the SVG's width: that is checked on hover.
+          const full = umcPlainText(text);
+          if (full) lineFull[i] = { text: full, cut: umcPlainText(shown) !== full };
+          line[i] = `<tspan class="${service}_line${i}_${view}" ${svgshift}>${shown.replace(/★(?=\s*\d)/g, `<tspan fill="${adjustedStar}">★</tspan>`)}</tspan>`;
+        }
       }
 
       let l4FOData = null;
@@ -2100,6 +2127,8 @@ class UpcomingMediaCard extends HTMLElement {
           const foX = view === "poster" ? 12 : 0;
           const l4Shadow = txtshdw ? `text-shadow:${txtshdw} rgba(0,0,0,0.9);` : '';
           line[4] = line[4].replace('<tspan ', '<tspan data-umc-l4 ');
+          // Drawn as HTML over the tspan (see applyLine4FO): no line tooltip.
+          lineFull[4] = undefined;
           l4FOData = { l4Html, foX, l4Shadow, fontSize: size[4], color: line4_color };
         }
       }
@@ -2129,6 +2158,26 @@ class UpcomingMediaCard extends HTMLElement {
             if (wasHidden) { container.style.display = 'none'; container.style.visibility = ''; }
           }
         });
+      };
+
+      // Text of the tooltip at the pointer (x, y) when it is over a line that
+      // is cut short - by truncate() or by the SVG's width - else null. The
+      // lines sit under the item's clickable overlay, so they never get the
+      // pointer events themselves: the hit test is done on their boxes.
+      const lineTextAt = (container) => (x, y) => {
+        const svg = container.querySelector('svg[class*="_svg_"]');
+        if (!svg) return null;
+        const svgRect = svg.getBoundingClientRect();
+        for (let i = 0; i < lineFull.length; i++) {
+          const entry = lineFull[i];
+          if (!entry) continue;
+          const tspan = svg.querySelector(`.${service}_line${i}_${view}`);
+          if (!tspan) continue;
+          const rect = tspan.getBoundingClientRect();
+          if (y < rect.top || y > rect.bottom || x < rect.left || x > svgRect.right) continue;
+          return entry.cut || rect.right > svgRect.right + 1 ? entry.text : null;
+        }
+        return null;
       };
 
       let deepLink = item("deep_link");
@@ -2166,9 +2215,10 @@ class UpcomingMediaCard extends HTMLElement {
 
       if (view == "poster") {
         let containerDiv = document.createElement('div');
-        if (this.config.enable_tooltips) {
-          this.addTooltipHandlers(containerDiv, item("summary"));
-        }
+        // The summary needs enable_tooltips; the full text of a cut line does not.
+        this.addTooltipHandlers(
+          containerDiv, this.config.enable_tooltips ? item("summary") : null, lineTextAt(containerDiv)
+        );
         containerDiv.id = 'main';
         containerDiv.className = `${service}_${view}`;
         containerDiv.style.cssText = top;
@@ -2235,9 +2285,10 @@ class UpcomingMediaCard extends HTMLElement {
         applyLine4FO(containerDiv);
       } else {
         let fanartContainerDiv = document.createElement('div');
-        if (this.config.enable_tooltips) {
-          this.addTooltipHandlers(fanartContainerDiv, item("summary"));
-        }
+        // The summary needs enable_tooltips; the full text of a cut line does not.
+        this.addTooltipHandlers(
+          fanartContainerDiv, this.config.enable_tooltips ? item("summary") : null, lineTextAt(fanartContainerDiv)
+        );
         fanartContainerDiv.className = `${service}_${view}`;
         fanartContainerDiv.style.cssText = `${top} ${shiftimg}background-image:url('${image}');background-position:100% center;`;
         fanartContainerDiv.style.setProperty('--background-size', '53% auto');
@@ -2461,8 +2512,11 @@ class UpcomingMediaCard extends HTMLElement {
   }
 
   // Tooltip feature
-  addTooltipHandlers(element, summary) {
-    if (!summary) return;
+  // `summary` is shown anywhere over the item; `textAt(x, y)`, when given,
+  // returns a text that takes precedence at that point (the full text of a
+  // cut line), or null to fall back to the summary.
+  addTooltipHandlers(element, summary, textAt) {
+    if (!summary && !textAt) return;
     element.style.webkitTapHighlightColor = 'transparent';
     element.style.webkitUserSelect = 'none';
     element.style.userSelect = 'none';
@@ -2504,10 +2558,17 @@ class UpcomingMediaCard extends HTMLElement {
       }
       return { finalX, finalY };
     };
+    let shownText = null;
     const showTooltip = (x, y, isTouch = false) => {
       clearTimeout(removalTimeoutId);
       if (tooltipTimeoutId) clearTimeout(tooltipTimeoutId);
+      const text = (textAt && textAt(x, y)) || summary;
+      // Moving onto another text (or onto none) drops the bubble at once
+      // instead of leaving the previous one up for the whole delay.
+      if (tooltip && text !== shownText) removeTooltip();
+      if (!text) return;
       tooltipTimeoutId = setTimeout(() => {
+        shownText = text;
         if (tooltip) removeTooltip();
         tooltip = document.createElement('div');
         tooltip.style.position = 'fixed';
@@ -2542,7 +2603,7 @@ class UpcomingMediaCard extends HTMLElement {
         tooltip.style.color = 'white';
         tooltip.style.backdropFilter = 'blur(4px)';
         const tooltipText = document.createElement('div');
-        tooltipText.textContent = summary;
+        tooltipText.textContent = text;
         tooltip.appendChild(tooltipText);
         tooltip.style.left = `-9999px`;
         tooltip.style.top = `-9999px`;
@@ -2557,7 +2618,8 @@ class UpcomingMediaCard extends HTMLElement {
           tooltip.style.fontSize = '12px';
           tooltip.style.lineHeight = '1.45';
           tooltip.style.maxWidth = 'min(340px, calc(100vw - 32px))';
-          tooltip.style.minWidth = 'min(240px, calc(100vw - 32px))';
+          // A summary gets a readable paragraph width; a line fits its text.
+          if (text === summary) tooltip.style.minWidth = 'min(240px, calc(100vw - 32px))';
           tooltip.style.borderRadius = '8px';
           requestAnimationFrame(() => {
             const rect = tooltip.getBoundingClientRect();
@@ -2743,7 +2805,7 @@ class UpcomingMediaCard extends HTMLElement {
       if (btn._umcBusy) return;
       const entryId = this._resolveBetaseriesEntry();
       if (!entryId) {
-        console.error('upcoming-media-card: device_betaseries resolves to no config entry');
+        console.error('betaseries-card: device_betaseries resolves to no config entry');
         disc.style.background = ERR_BG;
         disc.style.color = '#fff';
         draw(ICON_ALERT);
@@ -2767,7 +2829,7 @@ class UpcomingMediaCard extends HTMLElement {
         // one is watched" marker. `_umcBusy` stays true so the same episode is
         // not sent twice while the refresh is in flight.
       } catch (err) {
-        console.error('upcoming-media-card: mark_episode_watched failed', err);
+        console.error('betaseries-card: mark_episode_watched failed', err);
         disc.style.background = ERR_BG;
         disc.style.color = '#fff';
         draw(ICON_ALERT);
@@ -2869,7 +2931,7 @@ class UpcomingMediaCard extends HTMLElement {
         setTimeout(() => reset(false), 2500);
       };
       if (!entryId) {
-        console.error('upcoming-media-card: device_betaseries resolves to no config entry');
+        console.error('betaseries-card: device_betaseries resolves to no config entry');
         failed();
         return;
       }
@@ -2890,7 +2952,7 @@ class UpcomingMediaCard extends HTMLElement {
         this._markCachedShowMembership(showId, followed);
         reset(false);
       } catch (err) {
-        console.error('upcoming-media-card: ' + service + ' failed', err);
+        console.error('betaseries-card: ' + service + ' failed', err);
         failed();
       }
     });
@@ -2998,7 +3060,6 @@ class UpcomingMediaCard extends HTMLElement {
       }
 
       let visibleBottom = window.innerHeight;
-      const _ancestorLog = [];
       let ancestor = this;
       while (ancestor) {
         if (ancestor !== this) {
@@ -3013,10 +3074,6 @@ class UpcomingMediaCard extends HTMLElement {
             const isGridConstrained = gridRows && gridRows !== 'none' && gridRows !== 'auto';
             const isBounded = hasOverflowClip || hasExplicitHeight || hasMaxHeight || isGridConstrained;
             if (isBounded && aRect.bottom < visibleBottom - 1) {
-              _ancestorLog.push({
-                tag: ancestor.tagName, id: ancestor.id, cls: (ancestor.className || '').toString().slice(0, 40),
-                overflow: oy, height: cs.height, maxH: cs.maxHeight, gridRows: gridRows || '', bottom: Math.round(aRect.bottom)
-              });
               visibleBottom = Math.min(visibleBottom, aRect.bottom);
             }
           } catch (e) { /* skip inaccessible elements */ }
@@ -3037,15 +3094,6 @@ class UpcomingMediaCard extends HTMLElement {
       const bottomSafetyMargin = 8;
       const availableHeight = visibleBottom - contentRect.top - contentPadTop - contentPadBottom - bottomSafetyMargin;
 
-      console.warn('🔲 UMC recalculate:', {
-        windowInnerH: window.innerHeight,
-        visibleBottom: Math.round(visibleBottom),
-        contentTop: Math.round(contentRect.top),
-        padTop: contentPadTop, padBot: contentPadBottom,
-        availableHeight: Math.round(availableHeight),
-        itemCount: items.length,
-        ancestors: _ancestorLog
-      });
       if (availableHeight < 100 && !growWithContent) {
         this.content.style.height = Math.max(200, window.innerHeight - 120) + 'px';
         this.content.style.overflowY = 'hidden';
@@ -3078,13 +3126,6 @@ class UpcomingMediaCard extends HTMLElement {
           this._overflowProvenAvailH = null;
           this._overflowProvenWidth = null;
           this._overflowProvenColWidth = null;
-          console.warn('🔲 UMC overflow state RESET (dims changed)');
-        } else {
-          console.warn('🔲 UMC overflow state PRESERVED (dims stable)', {
-            minCols: this._overflowMinCols,
-            provenCap: this._overflowProvenCapacity,
-            reducedColWidth: this._overflowReducedColWidth
-          });
         }
       }
 
@@ -3213,24 +3254,12 @@ class UpcomingMediaCard extends HTMLElement {
             capacity++;
           } else break;
         }
-        console.warn('🔲 UMC measureCapacity:', {
-          targetCols,
-          measured: capacity,
-          clipBottom: Math.round(clipBottom),
-          safeClip: Math.round(safeClip),
-          cBCR_bottom: Math.round(cBCR.bottom),
-          cPadBot,
-          firstItemBot: children.length > 0 ? Math.round(children[0].getBoundingClientRect().bottom) : 'N/A',
-          lastFitBot: capacity > 0 ? Math.round(children[capacity - 1].getBoundingClientRect().bottom) : 'N/A',
-          firstRejectBot: capacity < children.length ? Math.round(children[capacity].getBoundingClientRect().bottom) : 'all fit'
-        });
         const provenCap = this._overflowProvenCapacity;
         const provenStale = !provenCap
           || Math.abs(availableHeight - (this._overflowProvenAvailH || 0)) > 10
           || Math.abs(containerWidth - (this._overflowProvenWidth || 0)) > 10
           || Math.abs(maxColWidth - (this._overflowProvenColWidth || maxColWidth)) > 10;
         if (!provenStale && capacity > provenCap) {
-          console.warn('🔲 UMC measureCapacity: capped', capacity, '→', provenCap, '(proven)');
           capacity = provenCap;
         }
         return Math.max(capacity, 1);
@@ -3256,11 +3285,6 @@ class UpcomingMediaCard extends HTMLElement {
             }
           }
         });
-        if (trimLog.length > 0) {
-          console.warn('🔲 UMC trimOverflow [' + (label || 'sync') + ']:', { clipBottom: Math.round(clipBottom), tolerantClip: Math.round(tolerantClip), cBCR_bottom: Math.round(cBCR.bottom), cPadBot, trimCount: trimLog.length, trimmed: trimLog.map(t => 'c' + t.col + 'i' + t.item + ':bot=' + t.bottom + '>clip=' + t.tolerantClip).join(', ') });
-        } else {
-          console.warn('🔲 UMC trimOverflow [' + (label || 'sync') + ']: nothing trimmed', { clipBottom: Math.round(clipBottom), tolerantClip: Math.round(tolerantClip), cBCR_bottom: Math.round(cBCR.bottom), cPadBot });
-        }
         return trimLog.length;
       };
 
@@ -3282,12 +3306,6 @@ class UpcomingMediaCard extends HTMLElement {
         const newHeight = Math.min(tallestH, maxHeight);
         if (Math.abs(newHeight - availableHeight) > 0.5) {
           this.content.style.height = newHeight + 'px';
-          console.warn('🔲 UMC tightenHeight:', {
-            tallestH: Math.round(tallestH),
-            availableHeight: Math.round(availableHeight),
-            newHeight: Math.round(newHeight),
-            action: newHeight < availableHeight ? 'shrunk' : 'expanded'
-          });
         }
       };
 
@@ -3339,16 +3357,11 @@ class UpcomingMediaCard extends HTMLElement {
               const cols = this.content.querySelectorAll('.umc-overflow-col');
               let maxVisible = 0;
               let totalHiddenDeferred = 0;
-              const colInfo = Array.from(cols).map((c, i) => {
+              cols.forEach(c => {
                 const kids = Array.from(c.children);
                 const visible = kids.filter(k => !k._umcOverflowHidden);
-                const lastVis = visible.length > 0 ? visible[visible.length - 1] : null;
                 if (visible.length > maxVisible) maxVisible = visible.length;
                 totalHiddenDeferred += kids.filter(k => k._umcOverflowHidden).length;
-                return {
-                  col: i, total: kids.length, visible: visible.length,
-                  lastVisBot: lastVis ? Math.round(lastVis.getBoundingClientRect().bottom) : 'none'
-                };
               });
               if (maxVisible > 0) {
                 this._overflowProvenCapacity = maxVisible;
@@ -3356,7 +3369,6 @@ class UpcomingMediaCard extends HTMLElement {
                 this._overflowProvenWidth = containerWidth;
                 this._overflowProvenColWidth = maxColWidth;
               }
-              console.warn('🔲 UMC POST-PAINT state:', { cols: colInfo, provenCap: this._overflowProvenCapacity, stableAfter: attempts, contentHeight: this.content.style.height });
 
               if (totalHiddenDeferred > 0
                 && this._overflowRecoveryCount < maxPossibleCols + 5) {
@@ -3377,15 +3389,6 @@ class UpcomingMediaCard extends HTMLElement {
                     && targetColWidth < actualColWidth - 10) {
                     this._overflowReducedColWidth = targetColWidth;
                     this._overflowProvenCapacity = null;
-                    console.warn('🔲 UMC RECOVERY: trying narrower columns before escalating', {
-                      attempt: this._overflowRecoveryCount,
-                      currentCols: currentColCount,
-                      actualColWidth,
-                      targetColWidth,
-                      maxVisible,
-                      neededPerCol,
-                      hidden: totalHiddenDeferred
-                    });
                     recalculate(true);
                     return;
                   }
@@ -3396,12 +3399,6 @@ class UpcomingMediaCard extends HTMLElement {
                   this._overflowMinCols = currentColCount + 1;
                 }
                 this._overflowProvenCapacity = null;
-                console.warn('🔲 UMC RECOVERY: items hidden after paint, need more columns', {
-                  attempt: this._overflowRecoveryCount,
-                  nextMinCols: this._overflowMinCols,
-                  hidden: totalHiddenDeferred,
-                  totalItems: items.length
-                });
                 recalculate(true);
                 return;
               }
@@ -3419,7 +3416,6 @@ class UpcomingMediaCard extends HTMLElement {
 
         const capacity = measureCapacity(targetCols);
         if (capacity < perCol) {
-          console.warn('🔲 UMC pre-check SKIP:', { targetCols, perCol, capacity });
           continue;
         }
 
@@ -3430,21 +3426,8 @@ class UpcomingMediaCard extends HTMLElement {
         const syncTrimmed = trimOverflow('sync');
 
         if (syncTrimmed > 0) {
-          console.warn('🔲 UMC sync verify REJECTED:', { targetCols, perCol, trimmed: syncTrimmed, items: items.length, capacity });
           continue;
         }
-
-        const cols = this.content.querySelectorAll('.umc-overflow-col');
-        const colInfo = Array.from(cols).map((c, i) => {
-          const kids = Array.from(c.children);
-          const visible = kids.filter(k => !k._umcOverflowHidden);
-          const lastVis = visible.length > 0 ? visible[visible.length - 1] : null;
-          return {
-            col: i, total: kids.length, visible: visible.length,
-            lastVisBot: lastVis ? Math.round(lastVis.getBoundingClientRect().bottom) : 'none'
-          };
-        });
-        console.warn('🔲 UMC FINAL layout [sync]:', { cols: colInfo, maxColWidth, contentHeight: this.content.style.height });
 
         scheduleDeferredTrim();
         this._overflowPending = false;
@@ -3459,7 +3442,6 @@ class UpcomingMediaCard extends HTMLElement {
             maxColWidth = tryWidth;
             const capacity = measureCapacity(targetCols);
             if (capacity < perCol) {
-              console.warn('🔲 UMC width-reduce pre-check SKIP:', { targetCols, maxColWidth, perCol, capacity });
               continue;
             }
             const packed = buildPackedPartition(items.length, targetCols, perCol);
@@ -3468,21 +3450,9 @@ class UpcomingMediaCard extends HTMLElement {
             const syncTrimmed = trimOverflow('sync-narrowed');
 
             if (syncTrimmed > 0) {
-              console.warn('🔲 UMC sync verify REJECTED [narrowed]:', { targetCols, maxColWidth, perCol, trimmed: syncTrimmed, items: items.length });
               continue;
             }
 
-            const cols = this.content.querySelectorAll('.umc-overflow-col');
-            const colInfo = Array.from(cols).map((c, i) => {
-              const kids = Array.from(c.children);
-              const visible = kids.filter(k => !k._umcOverflowHidden);
-              const lastVis = visible.length > 0 ? visible[visible.length - 1] : null;
-              return {
-                col: i, total: kids.length, visible: visible.length,
-                lastVisBot: lastVis ? Math.round(lastVis.getBoundingClientRect().bottom) : 'none'
-              };
-            });
-            console.warn('🔲 UMC FINAL layout [sync-narrowed]:', { cols: colInfo, maxColWidth, contentHeight: this.content.style.height });
             scheduleDeferredTrim();
             this._overflowPending = false;
             return 'applied';
@@ -3496,12 +3466,6 @@ class UpcomingMediaCard extends HTMLElement {
       applyPartition(finalPacked);
       void this.content.offsetHeight;
       trimOverflow('sync-fallback');
-      const fallbackCols = this.content.querySelectorAll('.umc-overflow-col');
-      let fallbackVisible = 0;
-      fallbackCols.forEach(c => {
-        fallbackVisible += Array.from(c.children).filter(k => !k._umcOverflowHidden).length;
-      });
-      console.warn('🔲 UMC FALLBACK layout:', { cols: fallbackCols.length, visible: fallbackVisible, total: items.length, maxColWidth });
       scheduleDeferredTrim();
       this._overflowPending = false;
       return 'applied';
@@ -3738,19 +3702,29 @@ class UpcomingMediaCard extends HTMLElement {
   }
 
   static getConfigElement() {
-    return document.createElement("upcoming-media-card-editor");
+    return document.createElement("betaseries-card-editor");
   }
 }
-if (customElements.get("upcoming-media-card")) console.warn("upcoming-media-card already defined; skipping duplicate registration"); else customElements.define("upcoming-media-card", UpcomingMediaCard);
+if (customElements.get("betaseries-card")) console.warn("betaseries-card already defined; skipping duplicate registration"); else customElements.define("betaseries-card", UpcomingMediaCard);
 
 // Configure the preview in the Lovelace card picker
 window.customCards = window.customCards || [];
-if (!window.customCards.some(card => card.type === 'upcoming-media-card')) {
+if (!window.customCards.some(card => card.type === 'betaseries-card')) {
   window.customCards.push({
-    type: 'upcoming-media-card',
-    name: 'Upcoming Media Card',
+    type: 'betaseries-card',
+    name: 'BetaSeries Card',
     preview: true,
-    description: 'The Upcoming Media card displays upcoming episodes and movies from services like: Plex, Kodi, Radarr, Sonarr, and Trakt.',
+    description: 'Shows to catch up on, upcoming episodes and the suggestion of the day from the BetaSeries integration. A fork of the Upcoming Media Card.',
     previewImage: 'https://github.com/custom-cards/upcoming-media-card/blob/master/image.png?raw=true',
   });
 }
+
+// Bump by hand on every change to this file, so the browser console tells which card a dashboard
+// actually loaded (a stale browser cache shows up as an older version).
+const CARD_VERSION = "1.1.0";
+
+console.info(
+  `%c 🐼 BETASERIES-CARD %c Version ${CARD_VERSION} `,
+  "color: white; background: #2196f3; font-weight: 700;",
+  "color: #2196f3; background: white; font-weight: 700;",
+);

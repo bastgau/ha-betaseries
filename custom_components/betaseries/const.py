@@ -39,17 +39,35 @@ DEFAULT_SHOWS_LIMIT = 10
 DEFAULT_EPISODES_LIMIT = 2
 
 MIN_SHOWS_LIMIT = 1
-MAX_SHOWS_LIMIT = 50
+# High enough to list a whole account (issue #74: 71 shows were cut off by the
+# former cap of 50). The list stays alphabetical, so a low limit still hides
+# the end of it. The `shows` attribute weighs about 1.4 kB per show (about
+# 2.1 kB with upcoming_media_card_format): it is kept out of the recorder, but every
+# open dashboard still downloads it.
+MAX_SHOWS_LIMIT = 300
+
+# Show ids sent per GET /shows/display call when fetching artwork, ratings,
+# trailers and genres (see coordinator._async_get_show_details). The API
+# documents no cap on ids per call (none was tested either); 50 was the
+# watch list's own cap before MAX_SHOWS_LIMIT was raised. A larger list thus
+# costs a few more calls - once, since the details are cached - rather than
+# one call whose silently dropped ids would be cached as having no details.
+SHOWS_DISPLAY_BATCH_SIZE = 50
 
 MIN_EPISODES_LIMIT = 1
 MAX_EPISODES_LIMIT = 10
 
 # Whether the watch list sensor also exposes a `data` attribute shaped for
-# third-party media cards (e.g. custom-cards/upcoming-media-card). Off by
-# default: building it costs one extra pass over the listed shows and ~8 kB
-# on the entity's state, for users who never installed such a card.
-CONF_UPCOMING_MEDIA_CARD = "upcoming_media_card"
-DEFAULT_UPCOMING_MEDIA_CARD = False
+# media cards (custom-cards/upcoming-media-card, or the bundled betaseries-card
+# that reads the same contract). On by default for new entries since the
+# integration now serves betaseries-card itself; entries created before
+# config entry minor version 2 keep their previous value (see
+# async_migrate_entry in __init__.py). It costs one extra pass over the listed
+# shows and ~8 kB on the entity's state.
+CONF_UPCOMING_MEDIA_CARD_FORMAT = "upcoming_media_card_format"
+DEFAULT_UPCOMING_MEDIA_CARD_FORMAT = True
+# Option key before config entry minor version 2, renamed by the migration.
+LEGACY_CONF_UPCOMING_MEDIA_CARD = "upcoming_media_card"
 
 # Number of months fetched per planning refresh, both directions around the
 # current month (see CLAUDE.md §4/§6). Configurable via OptionsFlow like the
@@ -61,8 +79,8 @@ CONF_PLANNING_MONTHS_BEHIND = "planning_months_behind"
 DEFAULT_PLANNING_MONTHS_AHEAD = 2
 DEFAULT_PLANNING_MONTHS_BEHIND = 2
 
-# Same ceiling both ways, but the two directions do not cost the same thing,
-# which is what makes this ceiling matter on one side only. A past month is
+# Different ceilings each way (2 ahead, 24 behind), because the two
+# directions do not cost the same thing. A past month is
 # fetched once and then served from the Store forever, so months_behind costs
 # that many requests on the first refresh and ~1 per month elapsed afterwards.
 # Future months are refetched on *every* refresh (their schedule still moves),
